@@ -30,6 +30,10 @@ class Settings(BaseSettings):
 
     enable_legacy_admin_key: bool = True
     enable_dev_reset_preview: bool = False
+    enable_demo_login: bool = True
+    demo_user_email: str = "demo@citefaq.example"
+    demo_user_password: str = "CiteFAQ-Demo-2026!"
+    demo_user_name: str = "Demo Owner"
     cookie_secure: bool = False
     cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     session_ttl_days: int = 7

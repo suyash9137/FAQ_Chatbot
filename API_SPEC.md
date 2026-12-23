@@ -24,6 +24,7 @@ All non-2xx errors return:
 - `POST /api/v1/chat/handoffs` — Public contact-support escalation form `{ widget_key?, session_id?, visitor_name?, visitor_email?, subject, message, trigger_reason? }`.
 
 ## Auth & Account Endpoints
+- `GET /api/v1/auth/demo` — Returns demo credentials when `ENABLE_DEMO_LOGIN=true` (`{"enabled": false}` otherwise; `Cache-Control: no-store`).
 - `POST /api/v1/auth/register` — Creates organization + owner user + default chatbot + session cookie/token.
 - `POST /api/v1/auth/login` — Verifies scrypt password, sets HttpOnly cookie & returns token + user/org/role.
 - `POST /api/v1/auth/logout` — Revokes active session & clears cookie.

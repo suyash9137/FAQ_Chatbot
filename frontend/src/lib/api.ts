@@ -7,6 +7,7 @@ import type {
   AuthSessionInfo,
   Chatbot,
   ChatResponse,
+  DemoLoginInfo,
   FAQ,
   FAQListResponse,
   FAQPayload,
@@ -212,6 +213,7 @@ export const api = {
   health: () => request<HealthResponse>("/api/v1/health"),
 
   // Auth
+  getDemoLogin: () => request<DemoLoginInfo>("/api/v1/auth/demo"),
   register: (payload: { organization_name: string; full_name: string; email: string; password: string }) =>
     request<AuthSessionInfo>("/api/v1/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   login: (payload: { email: string; password: string }) =>

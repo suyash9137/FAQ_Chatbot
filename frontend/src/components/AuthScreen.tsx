@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from "react";
-import { AlertCircle, KeyRound, ShieldCheck, CheckCircle2 } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { AlertCircle, KeyRound, ShieldCheck, CheckCircle2, LogIn } from "lucide-react";
 import { api, ApiError, API_BASE_URL } from "../lib/api";
-import type { AuthSessionInfo } from "../lib/types";
+import type { AuthSessionInfo, DemoLoginInfo } from "../lib/types";
 
 export function BrandMark() {
   return (
@@ -33,6 +33,42 @@ export function AuthScreen({
   const [resetInfo, setResetInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [demo, setDemo] = useState<DemoLoginInfo | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getDemoLogin()
+      .then((info) => {
+        if (active && info.enabled && info.email && info.password) {
+          setDemo(info);
+        }
+      })
+      .catch(() => {
+        // Hide demo helper if backend is unreachable or demo login is disabled.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleDemoSignIn() {
+    if (!demo?.email || !demo?.password) return;
+    setMode("login");
+    setEmail(demo.email);
+    setPassword(demo.password);
+    setError(null);
+    setResetInfo(null);
+    setLoading(true);
+    try {
+      const res = await api.login({ email: demo.email, password: demo.password });
+      onSession(res);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Demo sign-in failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -241,6 +277,46 @@ export function AuthScreen({
               ? "Confirm new password"
               : "Request reset token"}
           </button>
+
+          {mode === "login" && demo?.enabled && demo.email && demo.password && (
+            <div className="rounded-[8px] border border-[#E3E3DE] bg-[#F7F7F5] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#52525B]">
+                  Demo account
+                </span>
+                <span className="text-[11px] font-medium text-[#0F5C5C]">
+                  {demo.organization_name || "Default Workspace"} · {demo.role || "owner"}
+                </span>
+              </div>
+              <div className="space-y-0.5 font-mono text-[11.5px] text-[#3F3F46] break-all">
+                <div>{demo.email}</div>
+                <div>{demo.password}</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleDemoSignIn()}
+                  className="flex-1 inline-flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[#0F5C5C] bg-white px-3 text-[12.5px] font-medium text-[#0F5C5C] hover:bg-[#F0F7F7] cursor-pointer disabled:opacity-60"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Fill &amp; sign in with demo
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => {
+                    setEmail(demo.email || "");
+                    setPassword(demo.password || "");
+                    setError(null);
+                  }}
+                  className="inline-flex h-8 items-center justify-center rounded-[6px] border border-[#E3E3DE] bg-white px-2.5 text-[12px] font-medium text-[#52525B] hover:text-[#18181B] cursor-pointer disabled:opacity-60"
+                >
+                  Fill only
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="pt-2 flex items-center justify-between text-[11.5px] text-[#71717A] border-t border-[#F0F0EC]">
             <button

@@ -34,6 +34,22 @@ def _set_session_cookie(response: Response, token: str) -> None:
     )
 
 
+@router.get("/demo")
+def demo_credentials(response: Response) -> dict[str, object]:
+    """Return configured demo account details only when ENABLE_DEMO_LOGIN=true."""
+    response.headers["Cache-Control"] = "no-store"
+    settings = get_settings()
+    if not settings.enable_demo_login or not settings.demo_user_email.strip() or not settings.demo_user_password:
+        return {"enabled": False}
+    return {
+        "enabled": True,
+        "email": settings.demo_user_email.strip().lower(),
+        "password": settings.demo_user_password,
+        "role": "owner",
+        "organization_name": "Default Workspace",
+    }
+
+
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(
     payload: RegisterRequest,

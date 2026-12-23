@@ -17,8 +17,8 @@ services:
     rootDir: .
     plan: free
     buildCommand: cd widget && npm ci && npm run build && cd ../backend && pip install --no-cache-dir -r requirements.txt
-    # Free tier does not support preDeployCommand; Alembic runs idempotently before uvicorn starts.
-    startCommand: cd backend && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    # Free tier does not support preDeployCommand; migrations + idempotent demo/FAQ seed run before uvicorn.
+    startCommand: cd backend && alembic upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
@@ -41,6 +41,13 @@ services:
         value: "false"
       - key: ENABLE_DEV_RESET_PREVIEW
         value: "false"
+      # Set ENABLE_DEMO_LOGIN=false to disable the one-click demo account button and seeding.
+      - key: ENABLE_DEMO_LOGIN
+        value: "true"
+      - key: DEMO_USER_EMAIL
+        value: demo@citefaq.example
+      - key: DEMO_USER_PASSWORD
+        value: CiteFAQ-Demo-2026!
       - key: COOKIE_SECURE
         value: "true"
       # Set to "none" when citefaq-web and citefaq-api are served from different HTTPS domains.

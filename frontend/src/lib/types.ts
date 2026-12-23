@@ -27,6 +27,14 @@ export interface UserSummary {
   full_name: string;
 }
 
+export interface DemoLoginInfo {
+  enabled: boolean;
+  email?: string;
+  password?: string;
+  role?: RoleType;
+  organization_name?: string;
+}
+
 export interface UsageSummary {
   plan_tier: string;
   limits: Record<string, number | boolean>;

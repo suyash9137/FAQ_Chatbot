@@ -5,8 +5,18 @@ import uuid
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
+from app.crypto import hash_password
 from app.database import SessionLocal
-from app.models import Chatbot, DEFAULT_PLAN_ENTITLEMENTS, FAQ, KnowledgeRevision, Organization
+from app.models import (
+    Chatbot,
+    DEFAULT_PLAN_ENTITLEMENTS,
+    FAQ,
+    KnowledgeRevision,
+    Membership,
+    Organization,
+    User,
+)
 from app.services.config_service import get_or_create_config
 from app.services.retrieval_service import normalize_text
 
@@ -135,8 +145,37 @@ def ensure_default_workspace(db: Session) -> tuple[Organization, Chatbot]:
     return org, bot
 
 
+def ensure_demo_user(db: Session, org: Organization) -> User | None:
+    """Idempotently create the configured demo owner account for the default workspace."""
+    settings = get_settings()
+    if not settings.enable_demo_login:
+        return None
+    email = settings.demo_user_email.strip().lower()
+    password = settings.demo_user_password
+    if not email or not password:
+        return None
+    user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
+    if user is None:
+        user = User(
+            email=email,
+            full_name=settings.demo_user_name.strip() or "Demo Owner",
+            password_hash=hash_password(password),
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+    membership = db.execute(
+        select(Membership).where(Membership.organization_id == org.id, Membership.user_id == user.id)
+    ).scalar_one_or_none()
+    if membership is None:
+        db.add(Membership(organization_id=org.id, user_id=user.id, role="owner"))
+        db.flush()
+    return user
+
+
 def seed_database(db: Session) -> dict[str, int]:
     org, bot = ensure_default_workspace(db)
+    ensure_demo_user(db, org)
     inserted = 0
     skipped = 0
     for item in SAMPLE_FAQS:
