@@ -1,0 +1,196 @@
+name: Render Backend Keep-Alive
+
+on:
+  schedule:
+    # Target interval: 10-14 minutes (adjust to */10, */12, or */14 as needed).
+    # Note: GitHub Actions cron timing is best-effort and may be delayed under load.
+    - cron: "*/12 * * * *"
+  workflow_dispatch:
+    inputs:
+      backend_url:
+        description: "Override RENDER_BACKEND_URL (e.g. https://your-service.onrender.com)"
+        required: false
+        type: string
+      health_path:
+        description: "Health endpoint path (default: /health)"
+        required: false
+        type: string
+      timeout_seconds:
+        description: "Per-request timeout in seconds (default: 15)"
+        required: false
+        type: string
+      max_retries:
+        description: "Retry attempts after first failure (0-5, default: 3)"
+        required: false
+        type: string
+      retry_base_seconds:
+        description: "Initial exponential backoff delay in seconds (default: 5)"
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: render-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    name: Ping Render /health
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check backend availability
+        env:
+          INPUT_BACKEND_URL: ${{ inputs.backend_url }}
+          VAR_BACKEND_URL: ${{ vars.RENDER_BACKEND_URL }}
+          INPUT_HEALTH_PATH: ${{ inputs.health_path }}
+          VAR_HEALTH_PATH: ${{ vars.KEEPALIVE_HEALTH_PATH }}
+          INPUT_TIMEOUT: ${{ inputs.timeout_seconds }}
+          VAR_TIMEOUT: ${{ vars.KEEPALIVE_TIMEOUT_SECONDS }}
+          INPUT_MAX_RETRIES: ${{ inputs.max_retries }}
+          VAR_MAX_RETRIES: ${{ vars.KEEPALIVE_MAX_RETRIES }}
+          INPUT_RETRY_BASE: ${{ inputs.retry_base_seconds }}
+          VAR_RETRY_BASE: ${{ vars.KEEPALIVE_RETRY_BASE_SECONDS }}
+          RUN_EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          RAW_URL="${INPUT_BACKEND_URL:-${VAR_BACKEND_URL:-}}"
+          RAW_PATH="${INPUT_HEALTH_PATH:-${VAR_HEALTH_PATH:-/health}}"
+          RAW_TIMEOUT="${INPUT_TIMEOUT:-${VAR_TIMEOUT:-15}}"
+          RAW_RETRIES="${INPUT_MAX_RETRIES:-${VAR_MAX_RETRIES:-3}}"
+          RAW_BASE="${INPUT_RETRY_BASE:-${VAR_RETRY_BASE:-5}}"
+
+          # Trim whitespace
+          BACKEND_URL="$(printf '%s' "$RAW_URL" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          HEALTH_PATH="$(printf '%s' "$RAW_PATH" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+
+          if [[ -z "$BACKEND_URL" ]]; then
+            echo "::error::RENDER_BACKEND_URL is not configured. Set it under Settings -> Secrets and variables -> Actions -> Variables."
+            {
+              echo "### Render Keep-Alive — Configuration Missing"
+              echo ""
+              echo "Set the repository variable \`RENDER_BACKEND_URL\` (e.g. \`https://your-service.onrender.com\`) under **Settings → Secrets and variables → Actions → Variables**."
+              echo ""
+              echo "This workflow does **not** guarantee always-on availability on Render free tier; permanent availability requires a paid instance."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
+          fi
+
+          # Basic URL hygiene (no credentials, whitespace, or fragments)
+          if [[ ! "$BACKEND_URL" =~ ^https?://[^[:space:]@#]+$ ]]; then
+            echo "::error::RENDER_BACKEND_URL must be a valid http(s) URL without credentials, whitespace, or fragments."
+            exit 1
+          fi
+
+          BACKEND_URL="${BACKEND_URL%/}"
+          [[ "$HEALTH_PATH" != /* ]] && HEALTH_PATH="/$HEALTH_PATH"
+          if [[ "$HEALTH_PATH" =~ [[:space:]#] ]]; then
+            echo "::error::KEEPALIVE_HEALTH_PATH must not contain whitespace or fragments."
+            exit 1
+          fi
+
+          # Validate numeric knobs with safe bounds
+          if [[ ! "$RAW_TIMEOUT" =~ ^[0-9]+$ ]] || (( RAW_TIMEOUT < 1 || RAW_TIMEOUT > 60 )); then
+            TIMEOUT_SECONDS=15
+          else
+            TIMEOUT_SECONDS="$RAW_TIMEOUT"
+          fi
+          if [[ ! "$RAW_RETRIES" =~ ^[0-9]+$ ]] || (( RAW_RETRIES > 5 )); then
+            MAX_RETRIES=3
+          else
+            MAX_RETRIES="$RAW_RETRIES"
+          fi
+          if [[ ! "$RAW_BASE" =~ ^[0-9]+$ ]] || (( RAW_BASE < 1 || RAW_BASE > 60 )); then
+            RETRY_BASE_SECONDS=5
+          else
+            RETRY_BASE_SECONDS="$RAW_BASE"
+          fi
+
+          TARGET_URL="${BACKEND_URL}${HEALTH_PATH}"
+          TOTAL_ATTEMPTS=$(( MAX_RETRIES + 1 ))
+          CONNECT_TIMEOUT=$(( TIMEOUT_SECONDS < 10 ? TIMEOUT_SECONDS : 10 ))
+
+          echo "Target: $TARGET_URL | Event: $RUN_EVENT | Timeout: ${TIMEOUT_SECONDS}s | Max attempts: $TOTAL_ATTEMPTS | Base backoff: ${RETRY_BASE_SECONDS}s"
+
+          SUMMARY_ROWS=""
+          SUCCESS=0
+          ATTEMPTS_USED=0
+          FINAL_STATUS="000"
+          FINAL_MS="0"
+          FINAL_ERR="none"
+
+          for (( attempt=1; attempt<=TOTAL_ATTEMPTS; attempt++ )); do
+            ATTEMPTS_USED="$attempt"
+            TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            CURL_ERR=""
+            set +e
+            METRICS="$(curl -sS -o /dev/null \
+              --connect-timeout "$CONNECT_TIMEOUT" \
+              --max-time "$TIMEOUT_SECONDS" \
+              -H "Accept: application/json" \
+              -A "github-actions-render-keepalive/1.0" \
+              -w "%{http_code} %{time_total}" \
+              "$TARGET_URL" 2>&1)"
+            RC=$?
+            set -e
+
+            if [[ $RC -eq 0 ]]; then
+              HTTP_CODE="${METRICS%% *}"
+              TIME_SEC="${METRICS##* }"
+              RESP_MS="$(awk -v t="$TIME_SEC" 'BEGIN { printf "%.0f", t * 1000 }')"
+              CURL_ERR="none"
+            else
+              HTTP_CODE="000"
+              RESP_MS="0"
+              CURL_ERR="$(printf '%s' "$METRICS" | tail -n 1 | tr '|' '/' | tr '\r\n' ' ' | cut -c1-120)"
+            fi
+
+            FINAL_STATUS="$HTTP_CODE"
+            FINAL_MS="$RESP_MS"
+            FINAL_ERR="$CURL_ERR"
+
+            echo "[$TS] attempt=${attempt}/${TOTAL_ATTEMPTS} status=${HTTP_CODE} response_ms=${RESP_MS} curl_rc=${RC} detail=${CURL_ERR}"
+
+            if [[ $RC -eq 0 && "$HTTP_CODE" == "200" ]]; then
+              SUMMARY_ROWS="${SUMMARY_ROWS}| ${attempt} | ${TS} | \`${HTTP_CODE}\` | ${RESP_MS} ms | OK |"$'\n'
+              SUCCESS=1
+              break
+            fi
+
+            SUMMARY_ROWS="${SUMMARY_ROWS}| ${attempt} | ${TS} | \`${HTTP_CODE}\` | ${RESP_MS} ms | Fail (rc=${RC}: ${CURL_ERR}) |"$'\n'
+
+            if (( attempt < TOTAL_ATTEMPTS )); then
+              DELAY=$(( RETRY_BASE_SECONDS * (1 << (attempt - 1)) ))
+              echo "Retrying in ${DELAY}s (exponential backoff)..."
+              sleep "$DELAY"
+            fi
+          done
+
+          {
+            if [[ $SUCCESS -eq 1 ]]; then
+              echo "### Render Keep-Alive — Healthy (\`HTTP 200\`)"
+            else
+              echo "### Render Keep-Alive — Unavailable (Failed after ${TOTAL_ATTEMPTS} attempts)"
+            fi
+            echo ""
+            echo "- **Target:** \`${TARGET_URL}\`"
+            echo "- **Trigger:** \`${RUN_EVENT}\`"
+            echo "- **Timeout:** \`${TIMEOUT_SECONDS}s\` · **Attempts:** \`${ATTEMPTS_USED}/${TOTAL_ATTEMPTS}\`"
+            echo ""
+            echo "| Attempt | Timestamp (UTC) | HTTP Status | Latency | Result |"
+            echo "| --- | --- | --- | --- | --- |"
+            printf '%s' "$SUMMARY_ROWS"
+            echo ""
+            if [[ $SUCCESS -ne 1 ]]; then
+              echo "> **Notice:** Last observed status \`${FINAL_STATUS}\` (${FINAL_MS} ms, detail: ${FINAL_ERR}). Monitoring will automatically continue on the next scheduled interval. Note that external pings reduce inactivity spin-down but cannot guarantee always-on operation on Render free tier — permanent availability requires a paid instance."
+            else
+              echo "> External keep-alive pings reduce inactivity spin-down and monitor availability; they do not guarantee always-on uptime on Render free tier."
+            fi
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          if [[ $SUCCESS -ne 1 ]]; then
+            echo "::error::Health check failed for ${TARGET_URL} after ${TOTAL_ATTEMPTS} attempts (last status: ${FINAL_STATUS})."
+            exit 1
+          fi

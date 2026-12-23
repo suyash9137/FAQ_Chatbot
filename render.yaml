@@ -1,0 +1,86 @@
+# Render Blueprint for CiteFAQ v2 (PostgreSQL + FastAPI API/Widget + React Console)
+# Docs: https://render.com/docs/blueprint-spec
+
+databases:
+  - name: citefaq-db
+    databaseName: citefaq
+    user: citefaq
+    # NOTE: Render free PostgreSQL expires after 30 days.
+    # Upgrade to a paid plan (e.g. basic-256mb) for permanent production data.
+    plan: free
+
+services:
+  - type: web
+    name: citefaq-api
+    runtime: python
+    # Build from repo root so FastAPI can build and serve ../widget/dist/citefaq-widget.js
+    rootDir: .
+    plan: free
+    buildCommand: cd widget && npm ci && npm run build && cd ../backend && pip install --no-cache-dir -r requirements.txt
+    # Free tier does not support preDeployCommand; Alembic runs idempotently before uvicorn starts.
+    startCommand: cd backend && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: NODE_VERSION
+        value: "20"
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL
+        fromDatabase:
+          name: citefaq-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: WEBHOOK_ENCRYPTION_KEY
+        generateValue: true
+      - key: ENABLE_LEGACY_ADMIN_KEY
+        value: "false"
+      - key: ENABLE_DEV_RESET_PREVIEW
+        value: "false"
+      - key: COOKIE_SECURE
+        value: "true"
+      # Set to "none" when citefaq-web and citefaq-api are served from different HTTPS domains.
+      - key: COOKIE_SAMESITE
+        value: none
+      # Required: set exact deployed frontend origin(s), comma-separated, NO wildcard or trailing slash.
+      # Example: https://citefaq-web.onrender.com
+      - key: CORS_ORIGINS
+        sync: false
+      # Optional external integrations
+      - key: LLM_PROVIDER
+        value: none
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+
+  - type: web
+    name: citefaq-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      # Required: set to deployed citefaq-api URL (no trailing slash), e.g. https://citefaq-api.onrender.com
+      - key: VITE_API_BASE_URL
+        sync: false
